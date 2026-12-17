@@ -9,7 +9,13 @@ UID = "22222222-2222-2222-2222-222222222222"
 NAME = "CUJ123_BP"
 HOST = f"cluster : {CLUSTER}\nhost : local"
 ROW = f"infobase : {UID}\nname : {NAME}"
-INFO = ROW + f"\ndb-server : LOCAL\ndb-name : {NAME}\nscheduled-jobs-deny : on"
+INFO = (
+    ROW
+    + f"\ndbms : MSSQLServer\ndb-server : LOCAL\ndb-name : {NAME}\nscheduled-jobs-deny : on"
+)
+OTHER = "33333333-3333-3333-3333-333333333333"
+ALIAS = ROW.replace(UID, OTHER).replace(NAME, "alias")
+LINK = INFO.replace(ROW, ALIAS)
 FREE = {"instance": "local", "database_id": None, "created": None, "sql_sessions": 0}
 DB = dict(FREE, database_id=7, created="2026-01-01 10:11:12.000")
 
@@ -21,8 +27,101 @@ class InventoryTest(unittest.TestCase):
         ):
             return inventory.inspect("rac", CLUSTER, NAME)
 
+    def test_rac_encoding(self):
+        text = "descr : Проверка"
+        for encoding in ("utf-8-sig", "cp866"):
+            with patch.object(inventory.subprocess, "run") as command:
+                command.return_value.stdout = text.encode(encoding)
+                self.assertEqual(inventory.run("rac", "infobase", "info"), text)
+
     def test_absence(self):
-        self.assertIsNone(self.check_pair(ROW.replace(NAME, "other"), FREE)["infobase"])
+        self.assertIsNone(
+            self.check_pair(ALIAS, FREE, LINK.replace(NAME, "other"))["infobase"]
+        )
+
+    def test_unavailable_details(self):
+        denied = inventory.subprocess.CalledProcessError(1, "rac", stderr=b"private")
+        args = [
+            "inventory",
+            "--rac",
+            "rac",
+            "--cluster",
+            CLUSTER,
+            "--name",
+            NAME,
+            "--expect",
+            "absent",
+        ]
+        with (
+            patch.object(
+                inventory, "run", side_effect=[HOST, ALIAS, json.dumps(FREE), denied]
+            ),
+            patch("sys.argv", args),
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(inventory.main(), 2)
+            self.assertIn("infobase info", str(output.call_args_list))
+            self.assertNotIn("private", str(output.call_args_list))
+
+    def test_dbms(self):
+        for value in ("", "dbms : PostgreSQL", "dbms : "):
+            with self.subTest(value=value), self.assertRaises((ValueError, KeyError)):
+                self.check_pair(info=INFO.replace("dbms : MSSQLServer", value))
+
+    def test_reverse_bindings(self):
+        for mode, rows, db, details in [
+            ("absent", ALIAS, FREE, []),
+            ("idle", ROW + "\n\n" + ALIAS, DB, [INFO]),
+        ]:
+            for link in [
+                LINK,
+                LINK.replace(NAME, NAME.lower()).replace("LOCAL", "sql-alias"),
+                LINK.replace(NAME, ""),
+                LINK.replace(NAME, "other").replace("LOCAL", ""),
+                LINK.replace(NAME, "other").replace("MSSQLServer", ""),
+                LINK.replace(NAME, "other").replace(OTHER, UID),
+                LINK.replace(NAME, "other").replace("alias", "changed"),
+            ]:
+                replies = [
+                    HOST,
+                    rows,
+                    json.dumps(db),
+                    *details,
+                    link,
+                    f"session : {OTHER}",
+                ]
+                args = [
+                    "inventory",
+                    "--rac",
+                    "rac",
+                    "--cluster",
+                    CLUSTER,
+                    "--name",
+                    NAME,
+                    "--expect",
+                    mode,
+                ]
+                with (
+                    self.subTest(mode=mode, link=link),
+                    patch.object(inventory, "run", side_effect=replies) as run,
+                    patch("sys.argv", args),
+                    patch("builtins.print"),
+                ):
+                    self.assertEqual(inventory.main(), 2)
+                    self.assertEqual(run.call_args.args[-1], f"--infobase={OTHER}")
+                    self.assertEqual(run.call_args.args[1:3], ("infobase", "info"))
+
+    def test_idle_with_unrelated_registration(self):
+        replies = [
+            HOST,
+            ALIAS + "\n\n" + ROW,
+            json.dumps(DB),
+            LINK.replace(NAME, "other"),
+            INFO,
+            "",
+        ]
+        with patch.object(inventory, "run", side_effect=replies):
+            self.assertEqual(inventory.inspect("rac", CLUSTER, NAME)["infobase"], UID)
 
     def test_identity(self):
         result = self.check_pair()

@@ -7,11 +7,14 @@ import subprocess
 import sys
 from uuid import UUID
 
+from .base import _decode_rac_output
+
 
 def run(*args):
-    return subprocess.run(
-        args, check=True, capture_output=True, timeout=30
-    ).stdout.decode("utf-8-sig")
+    data = subprocess.run(args, check=True, capture_output=True, timeout=30).stdout
+    if args[0] == "sqlcmd":
+        return data.decode("utf-8-sig")
+    return _decode_rac_output(data).removeprefix("\ufeff")
 
 
 def parse(text, key):
@@ -35,7 +38,7 @@ def inspect(rac, cluster, name):
     clusters = parse(run(rac, "cluster", "list"), "cluster")
     (host,) = [c["host"] for c in clusters if UUID(c["cluster"]) == UUID(cluster)]
     rows = parse(run(rac, "infobase", "summary", "list", scope), "infobase")
-    matches = [r for r in rows if r["name"].casefold() == name.casefold()]
+
     query = f"""
     SET NOCOUNT ON;
     IF ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DATABASE'),0) <> 1
@@ -66,17 +69,47 @@ def inspect(rac, cluster, name):
     )
     if not host or result["instance"].casefold() != host.casefold():
         raise ValueError("Expected local SQL default instance on the cluster host")
+    matches = []
+    seen = set()
+    for row in rows:
+        uid = str(UUID(row["infobase"]))
+        if uid in seen or not row["name"]:
+            raise ValueError("Invalid registration summary")
+        seen.add(uid)
+        try:
+            details = run(rac, "infobase", "info", scope, f"--infobase={uid}")
+        except subprocess.CalledProcessError:
+            print(
+                "RAC infobase info failed. Check access to all registrations.",
+                file=sys.stderr,
+            )
+            raise
+        (info,) = parse(details, "infobase")
+        if (
+            info["infobase"] != uid
+            or info["name"] != row["name"]
+            or not info["dbms"]
+            or not info["db-server"]
+            or not info["db-name"]
+        ):
+            raise ValueError("Incomplete or inconsistent registration")
+        if row["name"].casefold() == name.casefold():
+            matches.append(info)
+        elif info["db-name"].casefold() == name.casefold():
+            # A different server spelling may still resolve to the same instance.
+            raise ValueError("Possible second SQL binding")
+
     result.update(name=name, cluster=cluster, infobase=None, sessions=0)
     if not matches and result["database_id"] is None and result["created"] is None:
         return result
     if not result["database_id"] or not result["created"]:
         raise ValueError("Missing SQL database")
-    (match,) = matches
-    uid = str(UUID(match["infobase"]))
+    (info,) = matches
+    uid = info["infobase"]
     target = f"--infobase={uid}"
-    (info,) = parse(run(rac, "infobase", "info", scope, target), "infobase")
+
     if (
-        info["infobase"] != uid
+        info["dbms"].casefold() != "mssqlserver"
         or info["name"] != name
         or info["db-server"].casefold() != host.casefold()
         or info["db-name"] != name
