@@ -21,11 +21,13 @@ DB = dict(FREE, database_id=7, created="2026-01-01 10:11:12.000")
 
 
 class InventoryTest(unittest.TestCase):
-    def check_pair(self, row=ROW, db=DB, info=INFO, sessions="", host=HOST):
+    def check_pair(self, row=ROW, db=DB, info=INFO, sessions="", host=HOST, **kwargs):
         with patch.object(
-            inventory, "run", side_effect=[host, row, json.dumps(db), info, sessions]
+            inventory,
+            "run",
+            side_effect=[host, row, json.dumps(db), info, row, info, sessions],
         ):
-            return inventory.inspect("rac", CLUSTER, NAME)
+            return inventory.inspect("rac", CLUSTER, NAME, **kwargs)
 
     def test_rac_encoding(self):
         text = "descr : Проверка"
@@ -33,6 +35,60 @@ class InventoryTest(unittest.TestCase):
             with patch.object(inventory.subprocess, "run") as command:
                 command.return_value.stdout = text.encode(encoding)
                 self.assertEqual(inventory.run("rac", "infobase", "info"), text)
+
+    def setUp(self):
+        mock = patch.object(inventory.subprocess, "run")
+        self.sql = mock.start()
+        self.addCleanup(mock.stop)
+        self.sql.return_value.stdout = b"0\r\n"
+
+    def test_changed_inventory(self):
+        other = LINK.replace(NAME, "other")
+        for rows, details in [
+            (ALIAS, [other.replace("other", "stale")]),
+            (ALIAS, [LINK]),
+            (ALIAS, [other.replace("LOCAL", "remote")]),
+            (ALIAS + "\n\n" + ROW, [other, INFO]),
+            (ALIAS + "\n\n" + ALIAS, [other]),
+        ]:
+            with (
+                self.subTest(rows=rows, details=details),
+                patch.object(
+                    inventory,
+                    "run",
+                    side_effect=[HOST, ALIAS, json.dumps(FREE), other, rows, *details],
+                ),
+                self.assertRaises(ValueError),
+            ):
+                inventory.inspect("rac", CLUSTER, NAME)
+
+    def test_sql_collation(self):
+        for output in (b"1", b"", b"error"):
+            self.sql.return_value.stdout = output
+            with self.assertRaises(ValueError):
+                self.check_pair(ALIAS, FREE, LINK.replace(NAME, "private'$(x)"))
+            self.assertNotIn("private", str(self.sql.call_args))
+
+    def test_cleanup(self):
+        owner = (UID, "7", DB["created"])
+        other = LINK.replace(NAME, "other")
+        self.assertEqual(self.check_pair(owner=owner)["infobase"], UID)
+        result = self.check_pair(ALIAS, DB, other, owner=owner, detached=True)
+        self.assertIsNone(result["infobase"])
+        for identity in [
+            None,
+            (OTHER, "7", DB["created"]),
+            (UID, "8", DB["created"]),
+            (UID, "7", "old"),
+        ]:
+            with self.assertRaises(ValueError):
+                self.check_pair(ALIAS, DB, other, owner=identity, detached=True)
+        with self.assertRaises(ValueError):
+            self.check_pair(owner=owner, detached=True)
+        with self.assertRaises(ValueError):
+            self.check_pair(ALIAS, DB, LINK, owner=owner, detached=True)
+        with self.assertRaises(ValueError):
+            self.check_pair(owner=(OTHER, "7", DB["created"]))
 
     def test_absence(self):
         self.assertIsNone(
@@ -118,6 +174,9 @@ class InventoryTest(unittest.TestCase):
             json.dumps(DB),
             LINK.replace(NAME, "other"),
             INFO,
+            ALIAS + "\n\n" + ROW,
+            LINK.replace(NAME, "other"),
+            INFO,
             "",
         ]
         with patch.object(inventory, "run", side_effect=replies):
@@ -161,6 +220,8 @@ class InventoryTest(unittest.TestCase):
     def test_exit_codes(self):
         idle = self.check_pair()
         for result, mode, code in [
+            (dict(idle, infobase=None), "detached", 0),
+            (dict(idle, infobase=None, sql_sessions=1), "detached", 1),
             (idle, "idle", 0),
             (idle, "absent", 1),
             (self.check_pair(sessions=f"session : {UID}"), "idle", 1),
