@@ -40,7 +40,7 @@ repository = "https://github.com/cujoko-dev/util-1c-rac"
 package-dir = "../src"
 
 [tool.pdm.scripts]
-test = { cmd = "pytest", working_dir = ".." }
+test = { cmd = "python -m unittest discover -s tests", working_dir = ".." }
 
 [tool.pdm.version]
 path = "../src/util_1c_rac/_version.py"

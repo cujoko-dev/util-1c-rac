@@ -17,7 +17,10 @@ def read_settings():
 def get_value_by_key_in_dicts_list(key, list_of_dictionaries):
     """Получить значение по ключу в списке словарей"""
 
-    return [element[key] for element in list_of_dictionaries if element.get(key)][0]
+    for element in list_of_dictionaries:
+        if element.get(key):
+            return element[key]
+    raise IndexError(key)
 
 
 def get_cluster_by_version(version):
@@ -45,17 +48,11 @@ def _decode_rac_output(data: bytes) -> str:
 def run_command(command: str, desc: str):
     """Запустить команду"""
 
-    try:
-        proc = sub.Popen(command, stdout=sub.PIPE, stderr=sub.PIPE)
-        outs, errs = proc.communicate()
-        if errs:
-            raise ChildProcessError(f"Error {_decode_rac_output(errs)} when {desc}")
-        else:
-            output = _decode_rac_output(outs)
-    except Exception as exc:
-        raise exc
-
-    return output.split("\r\n")
+    proc = sub.Popen(command, stdout=sub.PIPE, stderr=sub.PIPE)
+    outs, errs = proc.communicate()
+    if errs:
+        raise ChildProcessError(f"Error {_decode_rac_output(errs)} when {desc}")
+    return _decode_rac_output(outs).split("\r\n")
 
 
 def get_cluster_and_ib_name(connection_string):

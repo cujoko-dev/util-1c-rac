@@ -129,17 +129,16 @@ class Cluster:
 
     def infobase_exists(self, ib_name):
         try:
-            ib_id = base.get_value_by_key_in_dicts_list(ib_name, self.infobases)
-        except Exception:
+            self._get_infobase_id(ib_name)
+        except InfobaseNotFound:
             return False
         return True
 
     def _get_infobase_id(self, ib_name):
         try:
-            ib_id = base.get_value_by_key_in_dicts_list(ib_name, self.infobases)
-        except Exception:
-            raise InfobaseNotFound(f'Could not find the infobase: "{ib_name}"')
-        return ib_id
+            return base.get_value_by_key_in_dicts_list(ib_name, self.infobases)
+        except IndexError as exc:
+            raise InfobaseNotFound(f'Could not find the infobase: "{ib_name}"') from exc
 
     def _get_list_of_infobases(self):
         output = self._run_command(
@@ -267,7 +266,7 @@ class Cluster:
                     self._run_command(
                         command, f'terminate sessions of infobase "{ib_name}"'
                     )
-                except Exception as exc:
+                except OSError as exc:
                     logger.critical(f"failed to end session: {exc}")
 
         time.sleep(3)
